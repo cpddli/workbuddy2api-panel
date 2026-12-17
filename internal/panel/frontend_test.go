@@ -193,7 +193,12 @@ const end = src.indexOf('function rateLimitRowsHtml');
 if (start < 0 || end < 0) throw new Error('rate limit helpers not found');
 const ctx = { Date, Number, String, Math };
 vm.createContext(ctx);
-vm.runInContext(src.slice(start, end) + '\nthis.rateLimitMeta=rateLimitMeta;', ctx);
+// 必须补 'use strict'：app.js 整体是严格模式，给未声明标识符赋值会抛
+// ReferenceError。原测试把函数切片出来单独跑，切片不含文件头的 'use strict'
+// → 走的是宽松模式，未声明赋值只会悄悄建一个全局，测不出问题。
+// 正是这个缺口让 rateLimitMeta 里漏写 "let detail" 的 bug 一路漏过 CI：
+// 浏览器里抛异常 → 中断 renderAccounts → 账号池整表空白且无任何报错。
+vm.runInContext("'use strict';\n" + src.slice(start, end) + '\nthis.rateLimitMeta=rateLimitMeta;', ctx);
 const now = new Date(2026, 8, 28, 14, 0, 0).getTime();
 const reset = new Date(2026, 8, 28, 16, 0, 0).getTime();
 const until = new Date(2026, 8, 28, 15, 0, 0).getTime();

@@ -264,6 +264,12 @@ function rateLimitMeta(row, now) {
     };
   }
   const title = [model, resetAt ? '上游重置：' + fmtLocalDateTime(resetAt) : '上游重置：时间未知'];
+  // detail 必须显式声明：app.js 整体是 'use strict'，给未声明标识符赋值会抛
+  // ReferenceError。漏写这行时，只有「模型级限流」这条分支才会走到赋值——
+  // 于是平时不报错，一旦某个号命中 6004 单模型冷却，rateLimitMeta 抛异常、
+  // 中断 renderAccounts 的 list.map，tbody 始终空白：账号池「有账号却一个都不显示」，
+  // 而 loadOverview 的 catch 把异常吞了（quiet 轮询连 toast 都不弹），故障完全静默。
+  let detail;
   if (until && resetAt && until < resetAt) {
     // 双时钟（issue #171 问题二）：黄框出现/消失由 until 决定（网关为防超长
     // 限流拖死全池，把重试封顶在 now+softRateMax），主文字却按 resetAt 显示，
@@ -502,8 +508,12 @@ function renderModelLocks(rows) {
 }
 
 async function loadOverview(quiet) {
+  // fetched 标记「这次是否已拿到数据」：只有数据到手之后的失败才是渲染期问题，
+  // 才值得把错误画进账号池表格（否则网络抖动会在表里写下误导性的失败提示）。
+  let fetched = false;
   try {
     const d = await api('overview');
+    fetched = true;
     overviewData = d;
     $('sTotal').textContent = d.total;
     $('sHealthy').textContent = d.healthy;
@@ -531,7 +541,21 @@ async function loadOverview(quiet) {
     // 「检查」之后卡片永远停在那一刻的旧数据。
     const liveFresh = lastPackages && (Date.now() - lastPackagesAt) < EXP_FRESH_MS;
     if ($('expBox') && !liveFresh) renderExpirySnapshot(d);
-  } catch (e) { if (!quiet) toast(e.message, 'err'); }
+  } catch (e) {
+    // 异常必须留痕：quiet 轮询下不弹 toast，若不记日志，渲染失败就是完全静默的。
+    console.error('[panel] overview failed:', e);
+    // 渲染期异常会中断整张表的 map，tbody 留空，而顶部统计数字照常显示——
+    // 用户只看到「有账号却一个都不显示」，没有任何报错线索。把错误画进表格，
+    // 让这类故障在面板上可见，而不是靠猜。
+    if (fetched) {
+      const tb = $('accBody');
+      if (tb && !tb.children.length) {
+        tb.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="big">账号池渲染失败</div>' +
+          esc(String((e && e.message) || e)) + '</div></td></tr>';
+      }
+    }
+    if (!quiet) toast(e.message, 'err');
+  }
 }
 
 $('accBody').addEventListener('click', async ev => {
